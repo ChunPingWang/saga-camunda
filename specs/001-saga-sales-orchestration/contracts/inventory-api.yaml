@@ -1,0 +1,243 @@
+openapi: 3.0.3
+info:
+  title: 庫存微服務 API
+  description: |
+    SAGA 銷售編排系統 - 庫存微服務 API 規格
+
+    此 API 提供庫存預留、確認與釋放功能。
+    作為 Camunda External Task Worker 實作。
+  version: 1.0.0
+  contact:
+    name: 開發團隊
+
+servers:
+  - url: http://localhost:8082/api/v1
+    description: 開發環境
+
+tags:
+  - name: reservations
+    description: 庫存預留管理
+
+paths:
+  /reservations:
+    post:
+      tags:
+        - reservations
+      summary: 預留庫存
+      description: |
+        為訂單預留商品庫存。
+        此操作必須支援冪等性（相同 orderId 重複呼叫不會產生多筆預留）。
+      operationId: reserveInventory
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReserveInventoryRequest'
+      responses:
+        '200':
+          description: 預留成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InventoryReservationResponse'
+        '400':
+          description: 請求參數錯誤
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: 庫存不足
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /reservations/{orderId}/confirm:
+    post:
+      tags:
+        - reservations
+      summary: 確認庫存扣除
+      description: |
+        確認庫存扣除，將預留庫存正式出貨。
+        此操作必須支援冪等性。
+      operationId: confirmInventory
+      parameters:
+        - name: orderId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: 訂單 ID
+      responses:
+        '200':
+          description: 確認成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InventoryReservationResponse'
+        '404':
+          description: 預留不存在
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /reservations/{orderId}/release:
+    post:
+      tags:
+        - reservations
+      summary: 釋放預留庫存（補償）
+      description: |
+        釋放已預留的庫存，用於 SAGA 補償。
+        此操作必須支援冪等性。
+      operationId: releaseInventory
+      parameters:
+        - name: orderId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: 訂單 ID
+      responses:
+        '200':
+          description: 釋放成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InventoryReservationResponse'
+        '404':
+          description: 預留不存在
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /products/{productId}/stock:
+    get:
+      tags:
+        - products
+      summary: 查詢庫存數量
+      description: 查詢指定商品的可用庫存數量
+      operationId: getProductStock
+      parameters:
+        - name: productId
+          in: path
+          required: true
+          schema:
+            type: string
+          description: 商品 ID
+      responses:
+        '200':
+          description: 庫存資訊
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockResponse'
+        '404':
+          description: 商品不存在
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+components:
+  schemas:
+    ReserveInventoryRequest:
+      type: object
+      required:
+        - orderId
+        - productId
+        - quantity
+      properties:
+        orderId:
+          type: string
+          format: uuid
+          description: 訂單 ID（用於冪等性檢查）
+        productId:
+          type: string
+          description: 商品識別碼
+          example: "IPHONE-17"
+        quantity:
+          type: integer
+          minimum: 1
+          description: 預留數量
+          example: 1
+
+    InventoryReservationResponse:
+      type: object
+      properties:
+        reservationId:
+          type: string
+          format: uuid
+          description: 預留 ID
+        orderId:
+          type: string
+          format: uuid
+          description: 訂單 ID
+        productId:
+          type: string
+          description: 商品識別碼
+        quantity:
+          type: integer
+          description: 預留數量
+        status:
+          $ref: '#/components/schemas/InventoryStatus'
+        createdAt:
+          type: string
+          format: date-time
+          description: 建立時間
+        updatedAt:
+          type: string
+          format: date-time
+          description: 更新時間
+
+    InventoryStatus:
+      type: string
+      enum:
+        - RESERVED
+        - CONFIRMED
+        - RELEASED
+      description: |
+        庫存預留狀態:
+        - RESERVED: 已預留
+        - CONFIRMED: 已確認
+        - RELEASED: 已釋放
+
+    StockResponse:
+      type: object
+      properties:
+        productId:
+          type: string
+          description: 商品識別碼
+        productName:
+          type: string
+          description: 商品名稱
+        availableQuantity:
+          type: integer
+          description: 可用庫存數量
+        reservedQuantity:
+          type: integer
+          description: 已預留數量
+
+    ErrorResponse:
+      type: object
+      properties:
+        code:
+          type: string
+          description: 錯誤代碼
+          example: "INSUFFICIENT_STOCK"
+        message:
+          type: string
+          description: 錯誤訊息
+          example: "庫存不足"
+        details:
+          type: object
+          description: 錯誤詳情
+        timestamp:
+          type: string
+          format: date-time
+          description: 錯誤發生時間

@@ -1,0 +1,227 @@
+openapi: 3.0.3
+info:
+  title: 銷售微服務 API
+  description: |
+    SAGA 銷售編排系統 - 銷售微服務 API 規格
+
+    此 API 提供訂單管理功能，作為 SAGA 編排的入口點。
+  version: 1.0.0
+  contact:
+    name: 開發團隊
+
+servers:
+  - url: http://localhost:8080/api/v1
+    description: 開發環境
+
+tags:
+  - name: orders
+    description: 訂單管理
+
+paths:
+  /orders:
+    post:
+      tags:
+        - orders
+      summary: 建立訂單
+      description: |
+        建立新訂單並啟動 SAGA 流程。
+        系統將同時向支付與庫存微服務發送預留請求。
+      operationId: createOrder
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateOrderRequest'
+      responses:
+        '202':
+          description: 訂單已接受，SAGA 流程已啟動
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderResponse'
+        '400':
+          description: 請求參數錯誤
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: 伺服器內部錯誤
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /orders/{orderId}:
+    get:
+      tags:
+        - orders
+      summary: 查詢訂單
+      description: 根據訂單 ID 查詢訂單詳情與狀態
+      operationId: getOrder
+      parameters:
+        - name: orderId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: 訂單 ID
+      responses:
+        '200':
+          description: 訂單詳情
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderResponse'
+        '404':
+          description: 訂單不存在
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /orders/{orderId}/events:
+    get:
+      tags:
+        - orders
+      summary: 查詢訂單事件歷程
+      description: 取得訂單的 SAGA 事件歷程，用於追蹤與審計
+      operationId: getOrderEvents
+      parameters:
+        - name: orderId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: 訂單 ID
+      responses:
+        '200':
+          description: 事件歷程清單
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/SagaEventResponse'
+        '404':
+          description: 訂單不存在
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+components:
+  schemas:
+    CreateOrderRequest:
+      type: object
+      required:
+        - customerId
+        - productId
+        - quantity
+      properties:
+        customerId:
+          type: string
+          description: 客戶識別碼
+          example: "CUST-001"
+        productId:
+          type: string
+          description: 商品識別碼
+          example: "IPHONE-17"
+        quantity:
+          type: integer
+          minimum: 1
+          description: 訂購數量
+          example: 1
+
+    OrderResponse:
+      type: object
+      properties:
+        orderId:
+          type: string
+          format: uuid
+          description: 訂單 ID
+        customerId:
+          type: string
+          description: 客戶識別碼
+        productId:
+          type: string
+          description: 商品識別碼
+        productName:
+          type: string
+          description: 商品名稱
+        quantity:
+          type: integer
+          description: 訂購數量
+        amount:
+          type: number
+          format: decimal
+          description: 訂單金額 (TWD)
+        status:
+          $ref: '#/components/schemas/OrderStatus'
+        createdAt:
+          type: string
+          format: date-time
+          description: 建立時間
+        updatedAt:
+          type: string
+          format: date-time
+          description: 更新時間
+
+    OrderStatus:
+      type: string
+      enum:
+        - PENDING
+        - CONFIRMED
+        - CANCELLED
+        - CANCELLED_TIMEOUT
+      description: |
+        訂單狀態:
+        - PENDING: 待處理
+        - CONFIRMED: 已確認
+        - CANCELLED: 已取消
+        - CANCELLED_TIMEOUT: 已取消（逾時）
+
+    SagaEventResponse:
+      type: object
+      properties:
+        eventId:
+          type: string
+          format: uuid
+          description: 事件 ID
+        orderId:
+          type: string
+          format: uuid
+          description: 訂單 ID
+        eventType:
+          type: string
+          description: 事件類型
+        sourceService:
+          type: string
+          description: 來源微服務
+        payload:
+          type: object
+          description: 事件內容
+        timestamp:
+          type: string
+          format: date-time
+          description: 事件時間
+
+    ErrorResponse:
+      type: object
+      properties:
+        code:
+          type: string
+          description: 錯誤代碼
+        message:
+          type: string
+          description: 錯誤訊息
+        details:
+          type: object
+          description: 錯誤詳情
+        timestamp:
+          type: string
+          format: date-time
+          description: 錯誤發生時間

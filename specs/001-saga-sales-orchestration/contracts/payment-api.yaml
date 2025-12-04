@@ -1,0 +1,201 @@
+openapi: 3.0.3
+info:
+  title: 支付微服務 API
+  description: |
+    SAGA 銷售編排系統 - 支付微服務 API 規格
+
+    此 API 提供信用卡額度預留、確認與釋放功能。
+    作為 Camunda External Task Worker 實作。
+  version: 1.0.0
+  contact:
+    name: 開發團隊
+
+servers:
+  - url: http://localhost:8081/api/v1
+    description: 開發環境
+
+tags:
+  - name: reservations
+    description: 支付預留管理
+
+paths:
+  /reservations:
+    post:
+      tags:
+        - reservations
+      summary: 預留信用卡額度
+      description: |
+        為訂單預留信用卡額度。
+        此操作必須支援冪等性（相同 orderId 重複呼叫不會產生多筆預留）。
+      operationId: reservePayment
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReservePaymentRequest'
+      responses:
+        '200':
+          description: 預留成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentReservationResponse'
+        '400':
+          description: 請求參數錯誤
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: 額度不足
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /reservations/{orderId}/confirm:
+    post:
+      tags:
+        - reservations
+      summary: 確認支付
+      description: |
+        確認支付，將預留額度正式扣除。
+        此操作必須支援冪等性。
+      operationId: confirmPayment
+      parameters:
+        - name: orderId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: 訂單 ID
+      responses:
+        '200':
+          description: 確認成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentReservationResponse'
+        '404':
+          description: 預留不存在
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /reservations/{orderId}/release:
+    post:
+      tags:
+        - reservations
+      summary: 釋放預留額度（補償）
+      description: |
+        釋放已預留的額度，用於 SAGA 補償。
+        此操作必須支援冪等性。
+      operationId: releasePayment
+      parameters:
+        - name: orderId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: 訂單 ID
+      responses:
+        '200':
+          description: 釋放成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentReservationResponse'
+        '404':
+          description: 預留不存在
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+components:
+  schemas:
+    ReservePaymentRequest:
+      type: object
+      required:
+        - orderId
+        - customerId
+        - amount
+      properties:
+        orderId:
+          type: string
+          format: uuid
+          description: 訂單 ID（用於冪等性檢查）
+        customerId:
+          type: string
+          description: 客戶識別碼
+          example: "CUST-001"
+        amount:
+          type: number
+          format: decimal
+          minimum: 0.01
+          description: 預留金額 (TWD)
+          example: 35000
+
+    PaymentReservationResponse:
+      type: object
+      properties:
+        reservationId:
+          type: string
+          format: uuid
+          description: 預留 ID
+        orderId:
+          type: string
+          format: uuid
+          description: 訂單 ID
+        customerId:
+          type: string
+          description: 客戶識別碼
+        amount:
+          type: number
+          format: decimal
+          description: 預留金額 (TWD)
+        status:
+          $ref: '#/components/schemas/PaymentStatus'
+        createdAt:
+          type: string
+          format: date-time
+          description: 建立時間
+        updatedAt:
+          type: string
+          format: date-time
+          description: 更新時間
+
+    PaymentStatus:
+      type: string
+      enum:
+        - RESERVED
+        - CONFIRMED
+        - RELEASED
+      description: |
+        支付預留狀態:
+        - RESERVED: 已預留
+        - CONFIRMED: 已確認
+        - RELEASED: 已釋放
+
+    ErrorResponse:
+      type: object
+      properties:
+        code:
+          type: string
+          description: 錯誤代碼
+          example: "INSUFFICIENT_CREDIT"
+        message:
+          type: string
+          description: 錯誤訊息
+          example: "信用卡額度不足"
+        details:
+          type: object
+          description: 錯誤詳情
+        timestamp:
+          type: string
+          format: date-time
+          description: 錯誤發生時間
