@@ -1,0 +1,388 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+                  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+                  xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+                  xmlns:camunda="http://camunda.org/schema/1.0/bpmn"
+                  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                  id="Definitions_OrderSaga"
+                  targetNamespace="http://bpmn.io/schema/bpmn">
+
+  <bpmn:process id="order-saga" name="Order SAGA Process" isExecutable="true"
+                camunda:historyTimeToLive="P30D">
+
+    <!-- Start Event -->
+    <bpmn:startEvent id="StartEvent_OrderCreated" name="Order Created">
+      <bpmn:outgoing>Flow_ToStartSaga</bpmn:outgoing>
+    </bpmn:startEvent>
+
+    <!-- Start SAGA Service Task -->
+    <bpmn:serviceTask id="Task_StartSaga" name="Start Order SAGA"
+                      camunda:delegateExpression="${startOrderSagaDelegate}">
+      <bpmn:incoming>Flow_ToStartSaga</bpmn:incoming>
+      <bpmn:outgoing>Flow_ToParallelGateway</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <!-- Parallel Gateway - Fork -->
+    <bpmn:parallelGateway id="Gateway_ParallelFork" name="Fork">
+      <bpmn:incoming>Flow_ToParallelGateway</bpmn:incoming>
+      <bpmn:outgoing>Flow_ToReservePayment</bpmn:outgoing>
+      <bpmn:outgoing>Flow_ToReserveInventory</bpmn:outgoing>
+    </bpmn:parallelGateway>
+
+    <!-- Reserve Payment External Task -->
+    <bpmn:serviceTask id="Task_ReservePayment" name="Reserve Payment"
+                      camunda:type="external"
+                      camunda:topic="reserve-payment">
+      <bpmn:incoming>Flow_ToReservePayment</bpmn:incoming>
+      <bpmn:outgoing>Flow_PaymentToJoin</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <!-- Error Boundary Event for Payment -->
+    <bpmn:boundaryEvent id="BoundaryEvent_PaymentError" name="Payment Failed"
+                        attachedToRef="Task_ReservePayment">
+      <bpmn:outgoing>Flow_PaymentErrorToCompensation</bpmn:outgoing>
+      <bpmn:errorEventDefinition id="ErrorDef_PaymentFailed"
+                                  errorRef="Error_PaymentFailed"/>
+    </bpmn:boundaryEvent>
+
+    <!-- Timer Boundary Event for Payment Timeout (15 seconds) -->
+    <bpmn:boundaryEvent id="BoundaryEvent_PaymentTimeout" name="Payment Timeout"
+                        attachedToRef="Task_ReservePayment" cancelActivity="true">
+      <bpmn:outgoing>Flow_PaymentTimeoutToCompensation</bpmn:outgoing>
+      <bpmn:timerEventDefinition id="TimerDef_PaymentTimeout">
+        <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">PT15S</bpmn:timeDuration>
+      </bpmn:timerEventDefinition>
+    </bpmn:boundaryEvent>
+
+    <!-- Reserve Inventory External Task -->
+    <bpmn:serviceTask id="Task_ReserveInventory" name="Reserve Inventory"
+                      camunda:type="external"
+                      camunda:topic="reserve-inventory">
+      <bpmn:incoming>Flow_ToReserveInventory</bpmn:incoming>
+      <bpmn:outgoing>Flow_InventoryToJoin</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <!-- Error Boundary Event for Inventory -->
+    <bpmn:boundaryEvent id="BoundaryEvent_InventoryError" name="Inventory Failed"
+                        attachedToRef="Task_ReserveInventory">
+      <bpmn:outgoing>Flow_InventoryErrorToCompensation</bpmn:outgoing>
+      <bpmn:errorEventDefinition id="ErrorDef_InventoryFailed"
+                                  errorRef="Error_InventoryFailed"/>
+    </bpmn:boundaryEvent>
+
+    <!-- Timer Boundary Event for Inventory Timeout (15 seconds) -->
+    <bpmn:boundaryEvent id="BoundaryEvent_InventoryTimeout" name="Inventory Timeout"
+                        attachedToRef="Task_ReserveInventory" cancelActivity="true">
+      <bpmn:outgoing>Flow_InventoryTimeoutToCompensation</bpmn:outgoing>
+      <bpmn:timerEventDefinition id="TimerDef_InventoryTimeout">
+        <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">PT15S</bpmn:timeDuration>
+      </bpmn:timerEventDefinition>
+    </bpmn:boundaryEvent>
+
+    <!-- Parallel Gateway - Join -->
+    <bpmn:parallelGateway id="Gateway_ParallelJoin" name="Join">
+      <bpmn:incoming>Flow_PaymentToJoin</bpmn:incoming>
+      <bpmn:incoming>Flow_InventoryToJoin</bpmn:incoming>
+      <bpmn:outgoing>Flow_ToConfirmOrder</bpmn:outgoing>
+    </bpmn:parallelGateway>
+
+    <!-- Confirm Order Service Task -->
+    <bpmn:serviceTask id="Task_ConfirmOrder" name="Confirm Order"
+                      camunda:delegateExpression="${confirmOrderDelegate}">
+      <bpmn:incoming>Flow_ToConfirmOrder</bpmn:incoming>
+      <bpmn:outgoing>Flow_ToEnd</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <!-- End Event - Success -->
+    <bpmn:endEvent id="EndEvent_OrderConfirmed" name="Order Confirmed">
+      <bpmn:incoming>Flow_ToEnd</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <!-- ============================================ -->
+    <!-- Compensation Flow - Payment Failed Path     -->
+    <!-- ============================================ -->
+
+    <!-- Compensate Inventory Gateway (check if inventory was reserved) -->
+    <bpmn:exclusiveGateway id="Gateway_CheckInventoryReserved_PaymentPath"
+                           name="Inventory Reserved?">
+      <bpmn:incoming>Flow_PaymentErrorToCompensation</bpmn:incoming>
+      <bpmn:outgoing>Flow_ToCompensateInventory_PaymentPath</bpmn:outgoing>
+      <bpmn:outgoing>Flow_SkipInventoryCompensation_PaymentPath</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <!-- Compensate Inventory Task (Payment Failed Path) -->
+    <bpmn:serviceTask id="Task_CompensateInventory_PaymentPath"
+                      name="Release Inventory"
+                      camunda:type="external"
+                      camunda:topic="release-inventory">
+      <bpmn:incoming>Flow_ToCompensateInventory_PaymentPath</bpmn:incoming>
+      <bpmn:outgoing>Flow_InventoryCompensatedToCancelOrder_PaymentPath</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <!-- Cancel Order (Payment Failed Path) -->
+    <bpmn:serviceTask id="Task_CancelOrder_PaymentPath" name="Cancel Order"
+                      camunda:delegateExpression="${cancelOrderDelegate}">
+      <bpmn:incoming>Flow_InventoryCompensatedToCancelOrder_PaymentPath</bpmn:incoming>
+      <bpmn:incoming>Flow_SkipInventoryCompensation_PaymentPath</bpmn:incoming>
+      <bpmn:outgoing>Flow_ToEndCancelled_PaymentPath</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <!-- End Event - Payment Cancelled -->
+    <bpmn:endEvent id="EndEvent_OrderCancelled_PaymentPath" name="Order Cancelled (Payment Failed)">
+      <bpmn:incoming>Flow_ToEndCancelled_PaymentPath</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <!-- ============================================ -->
+    <!-- Compensation Flow - Inventory Failed Path   -->
+    <!-- ============================================ -->
+
+    <!-- Compensate Payment Gateway (check if payment was reserved) -->
+    <bpmn:exclusiveGateway id="Gateway_CheckPaymentReserved_InventoryPath"
+                           name="Payment Reserved?">
+      <bpmn:incoming>Flow_InventoryErrorToCompensation</bpmn:incoming>
+      <bpmn:outgoing>Flow_ToCompensatePayment_InventoryPath</bpmn:outgoing>
+      <bpmn:outgoing>Flow_SkipPaymentCompensation_InventoryPath</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <!-- Compensate Payment Task (Inventory Failed Path) -->
+    <bpmn:serviceTask id="Task_CompensatePayment_InventoryPath"
+                      name="Release Payment"
+                      camunda:type="external"
+                      camunda:topic="release-payment">
+      <bpmn:incoming>Flow_ToCompensatePayment_InventoryPath</bpmn:incoming>
+      <bpmn:outgoing>Flow_PaymentCompensatedToCancelOrder_InventoryPath</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <!-- Cancel Order (Inventory Failed Path) -->
+    <bpmn:serviceTask id="Task_CancelOrder_InventoryPath" name="Cancel Order"
+                      camunda:delegateExpression="${cancelOrderDelegate}">
+      <bpmn:incoming>Flow_PaymentCompensatedToCancelOrder_InventoryPath</bpmn:incoming>
+      <bpmn:incoming>Flow_SkipPaymentCompensation_InventoryPath</bpmn:incoming>
+      <bpmn:outgoing>Flow_ToEndCancelled_InventoryPath</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <!-- End Event - Inventory Cancelled -->
+    <bpmn:endEvent id="EndEvent_OrderCancelled_InventoryPath" name="Order Cancelled (Inventory Failed)">
+      <bpmn:incoming>Flow_ToEndCancelled_InventoryPath</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <!-- ============================================ -->
+    <!-- Timeout Flow - Payment Timeout Path         -->
+    <!-- ============================================ -->
+
+    <!-- Compensate Inventory Gateway (Payment Timeout Path) -->
+    <bpmn:exclusiveGateway id="Gateway_CheckInventoryReserved_PaymentTimeoutPath"
+                           name="Inventory Reserved? (Timeout)">
+      <bpmn:incoming>Flow_PaymentTimeoutToCompensation</bpmn:incoming>
+      <bpmn:outgoing>Flow_ToCompensateInventory_PaymentTimeoutPath</bpmn:outgoing>
+      <bpmn:outgoing>Flow_SkipInventoryCompensation_PaymentTimeoutPath</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <!-- Compensate Inventory Task (Payment Timeout Path) -->
+    <bpmn:serviceTask id="Task_CompensateInventory_PaymentTimeoutPath"
+                      name="Release Inventory (Timeout)"
+                      camunda:type="external"
+                      camunda:topic="release-inventory">
+      <bpmn:incoming>Flow_ToCompensateInventory_PaymentTimeoutPath</bpmn:incoming>
+      <bpmn:outgoing>Flow_InventoryCompensatedToCancelOrder_PaymentTimeoutPath</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <!-- Timeout Cancel Order (Payment Timeout Path) -->
+    <bpmn:serviceTask id="Task_TimeoutCancelOrder_PaymentPath" name="Cancel Order (Timeout)"
+                      camunda:delegateExpression="${timeoutCancelDelegate}">
+      <bpmn:incoming>Flow_InventoryCompensatedToCancelOrder_PaymentTimeoutPath</bpmn:incoming>
+      <bpmn:incoming>Flow_SkipInventoryCompensation_PaymentTimeoutPath</bpmn:incoming>
+      <bpmn:outgoing>Flow_ToEndTimeoutCancelled_PaymentPath</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <!-- End Event - Payment Timeout Cancelled -->
+    <bpmn:endEvent id="EndEvent_OrderCancelled_PaymentTimeoutPath" name="Order Cancelled (Payment Timeout)">
+      <bpmn:incoming>Flow_ToEndTimeoutCancelled_PaymentPath</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <!-- ============================================ -->
+    <!-- Timeout Flow - Inventory Timeout Path       -->
+    <!-- ============================================ -->
+
+    <!-- Compensate Payment Gateway (Inventory Timeout Path) -->
+    <bpmn:exclusiveGateway id="Gateway_CheckPaymentReserved_InventoryTimeoutPath"
+                           name="Payment Reserved? (Timeout)">
+      <bpmn:incoming>Flow_InventoryTimeoutToCompensation</bpmn:incoming>
+      <bpmn:outgoing>Flow_ToCompensatePayment_InventoryTimeoutPath</bpmn:outgoing>
+      <bpmn:outgoing>Flow_SkipPaymentCompensation_InventoryTimeoutPath</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <!-- Compensate Payment Task (Inventory Timeout Path) -->
+    <bpmn:serviceTask id="Task_CompensatePayment_InventoryTimeoutPath"
+                      name="Release Payment (Timeout)"
+                      camunda:type="external"
+                      camunda:topic="release-payment">
+      <bpmn:incoming>Flow_ToCompensatePayment_InventoryTimeoutPath</bpmn:incoming>
+      <bpmn:outgoing>Flow_PaymentCompensatedToCancelOrder_InventoryTimeoutPath</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <!-- Timeout Cancel Order (Inventory Timeout Path) -->
+    <bpmn:serviceTask id="Task_TimeoutCancelOrder_InventoryPath" name="Cancel Order (Timeout)"
+                      camunda:delegateExpression="${timeoutCancelDelegate}">
+      <bpmn:incoming>Flow_PaymentCompensatedToCancelOrder_InventoryTimeoutPath</bpmn:incoming>
+      <bpmn:incoming>Flow_SkipPaymentCompensation_InventoryTimeoutPath</bpmn:incoming>
+      <bpmn:outgoing>Flow_ToEndTimeoutCancelled_InventoryPath</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <!-- End Event - Inventory Timeout Cancelled -->
+    <bpmn:endEvent id="EndEvent_OrderCancelled_InventoryTimeoutPath" name="Order Cancelled (Inventory Timeout)">
+      <bpmn:incoming>Flow_ToEndTimeoutCancelled_InventoryPath</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <!-- ============================================ -->
+    <!-- Sequence Flows - Happy Path                 -->
+    <!-- ============================================ -->
+    <bpmn:sequenceFlow id="Flow_ToStartSaga"
+                       sourceRef="StartEvent_OrderCreated"
+                       targetRef="Task_StartSaga"/>
+    <bpmn:sequenceFlow id="Flow_ToParallelGateway"
+                       sourceRef="Task_StartSaga"
+                       targetRef="Gateway_ParallelFork"/>
+    <bpmn:sequenceFlow id="Flow_ToReservePayment"
+                       sourceRef="Gateway_ParallelFork"
+                       targetRef="Task_ReservePayment"/>
+    <bpmn:sequenceFlow id="Flow_ToReserveInventory"
+                       sourceRef="Gateway_ParallelFork"
+                       targetRef="Task_ReserveInventory"/>
+    <bpmn:sequenceFlow id="Flow_PaymentToJoin"
+                       sourceRef="Task_ReservePayment"
+                       targetRef="Gateway_ParallelJoin"/>
+    <bpmn:sequenceFlow id="Flow_InventoryToJoin"
+                       sourceRef="Task_ReserveInventory"
+                       targetRef="Gateway_ParallelJoin"/>
+    <bpmn:sequenceFlow id="Flow_ToConfirmOrder"
+                       sourceRef="Gateway_ParallelJoin"
+                       targetRef="Task_ConfirmOrder"/>
+    <bpmn:sequenceFlow id="Flow_ToEnd"
+                       sourceRef="Task_ConfirmOrder"
+                       targetRef="EndEvent_OrderConfirmed"/>
+
+    <!-- ============================================ -->
+    <!-- Sequence Flows - Payment Failed Path        -->
+    <!-- ============================================ -->
+    <bpmn:sequenceFlow id="Flow_PaymentErrorToCompensation"
+                       sourceRef="BoundaryEvent_PaymentError"
+                       targetRef="Gateway_CheckInventoryReserved_PaymentPath"/>
+    <bpmn:sequenceFlow id="Flow_ToCompensateInventory_PaymentPath"
+                       name="Yes"
+                       sourceRef="Gateway_CheckInventoryReserved_PaymentPath"
+                       targetRef="Task_CompensateInventory_PaymentPath">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">
+        ${inventoryReserved == true}
+      </bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_SkipInventoryCompensation_PaymentPath"
+                       name="No"
+                       sourceRef="Gateway_CheckInventoryReserved_PaymentPath"
+                       targetRef="Task_CancelOrder_PaymentPath">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">
+        ${inventoryReserved == false}
+      </bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_InventoryCompensatedToCancelOrder_PaymentPath"
+                       sourceRef="Task_CompensateInventory_PaymentPath"
+                       targetRef="Task_CancelOrder_PaymentPath"/>
+    <bpmn:sequenceFlow id="Flow_ToEndCancelled_PaymentPath"
+                       sourceRef="Task_CancelOrder_PaymentPath"
+                       targetRef="EndEvent_OrderCancelled_PaymentPath"/>
+
+    <!-- ============================================ -->
+    <!-- Sequence Flows - Inventory Failed Path      -->
+    <!-- ============================================ -->
+    <bpmn:sequenceFlow id="Flow_InventoryErrorToCompensation"
+                       sourceRef="BoundaryEvent_InventoryError"
+                       targetRef="Gateway_CheckPaymentReserved_InventoryPath"/>
+    <bpmn:sequenceFlow id="Flow_ToCompensatePayment_InventoryPath"
+                       name="Yes"
+                       sourceRef="Gateway_CheckPaymentReserved_InventoryPath"
+                       targetRef="Task_CompensatePayment_InventoryPath">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">
+        ${paymentReserved == true}
+      </bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_SkipPaymentCompensation_InventoryPath"
+                       name="No"
+                       sourceRef="Gateway_CheckPaymentReserved_InventoryPath"
+                       targetRef="Task_CancelOrder_InventoryPath">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">
+        ${paymentReserved == false}
+      </bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_PaymentCompensatedToCancelOrder_InventoryPath"
+                       sourceRef="Task_CompensatePayment_InventoryPath"
+                       targetRef="Task_CancelOrder_InventoryPath"/>
+    <bpmn:sequenceFlow id="Flow_ToEndCancelled_InventoryPath"
+                       sourceRef="Task_CancelOrder_InventoryPath"
+                       targetRef="EndEvent_OrderCancelled_InventoryPath"/>
+
+    <!-- ============================================ -->
+    <!-- Sequence Flows - Payment Timeout Path       -->
+    <!-- ============================================ -->
+    <bpmn:sequenceFlow id="Flow_PaymentTimeoutToCompensation"
+                       sourceRef="BoundaryEvent_PaymentTimeout"
+                       targetRef="Gateway_CheckInventoryReserved_PaymentTimeoutPath"/>
+    <bpmn:sequenceFlow id="Flow_ToCompensateInventory_PaymentTimeoutPath"
+                       name="Yes"
+                       sourceRef="Gateway_CheckInventoryReserved_PaymentTimeoutPath"
+                       targetRef="Task_CompensateInventory_PaymentTimeoutPath">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">
+        ${inventoryReserved == true}
+      </bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_SkipInventoryCompensation_PaymentTimeoutPath"
+                       name="No"
+                       sourceRef="Gateway_CheckInventoryReserved_PaymentTimeoutPath"
+                       targetRef="Task_TimeoutCancelOrder_PaymentPath">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">
+        ${inventoryReserved == false}
+      </bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_InventoryCompensatedToCancelOrder_PaymentTimeoutPath"
+                       sourceRef="Task_CompensateInventory_PaymentTimeoutPath"
+                       targetRef="Task_TimeoutCancelOrder_PaymentPath"/>
+    <bpmn:sequenceFlow id="Flow_ToEndTimeoutCancelled_PaymentPath"
+                       sourceRef="Task_TimeoutCancelOrder_PaymentPath"
+                       targetRef="EndEvent_OrderCancelled_PaymentTimeoutPath"/>
+
+    <!-- ============================================ -->
+    <!-- Sequence Flows - Inventory Timeout Path     -->
+    <!-- ============================================ -->
+    <bpmn:sequenceFlow id="Flow_InventoryTimeoutToCompensation"
+                       sourceRef="BoundaryEvent_InventoryTimeout"
+                       targetRef="Gateway_CheckPaymentReserved_InventoryTimeoutPath"/>
+    <bpmn:sequenceFlow id="Flow_ToCompensatePayment_InventoryTimeoutPath"
+                       name="Yes"
+                       sourceRef="Gateway_CheckPaymentReserved_InventoryTimeoutPath"
+                       targetRef="Task_CompensatePayment_InventoryTimeoutPath">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">
+        ${paymentReserved == true}
+      </bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_SkipPaymentCompensation_InventoryTimeoutPath"
+                       name="No"
+                       sourceRef="Gateway_CheckPaymentReserved_InventoryTimeoutPath"
+                       targetRef="Task_TimeoutCancelOrder_InventoryPath">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">
+        ${paymentReserved == false}
+      </bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_PaymentCompensatedToCancelOrder_InventoryTimeoutPath"
+                       sourceRef="Task_CompensatePayment_InventoryTimeoutPath"
+                       targetRef="Task_TimeoutCancelOrder_InventoryPath"/>
+    <bpmn:sequenceFlow id="Flow_ToEndTimeoutCancelled_InventoryPath"
+                       sourceRef="Task_TimeoutCancelOrder_InventoryPath"
+                       targetRef="EndEvent_OrderCancelled_InventoryTimeoutPath"/>
+
+  </bpmn:process>
+
+  <!-- Error Definitions -->
+  <bpmn:error id="Error_PaymentFailed" name="Payment Failed" errorCode="PAYMENT_FAILED"/>
+  <bpmn:error id="Error_InventoryFailed" name="Inventory Failed" errorCode="INVENTORY_FAILED"/>
+
+</bpmn:definitions>
